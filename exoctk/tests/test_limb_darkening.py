@@ -192,3 +192,20 @@ def test_ldc_plot():
     # Tabbed plot
     fig = ld_session.plot_tabs()
     assert str(type(fig)) in ["<class 'bokeh.models.layouts.TabPanel'>", "<class 'bokeh.models.layouts.Tabs'>"]
+
+
+def test_resolve_button_skips_browser_validation():
+    """Resolving a target must work while required fields are still empty.
+
+    Newer WTForms render the empty phase-constraint period as an invalid
+    number input, so the browser would silently block the form otherwise.
+    """
+    web = pytest.importorskip(
+        "exoctk.exoctk_app.app_exoctk",
+        reason="Form tests require the optional web stack")
+    from exoctk.exoctk_app import form_validation as fv
+
+    with web.app_exoctk.test_request_context():
+        button = fv.PhaseConstraint(meta={"csrf": False}).resolve_submit()
+
+    assert "formnovalidate" in str(button)
