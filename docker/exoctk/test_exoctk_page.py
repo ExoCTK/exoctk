@@ -209,7 +209,9 @@ def run_action(driver, action, wait_time=1.0, timeout=10.0):
         check_value = check_element.get_attribute('value')
         log(f"Element {action['target_check']} after target resolution: {check_value}")
     elif action['type'] == "download":
-        element = driver.find_element(action['find_by'], action['id'])
+        # MathJax re-typesets the results page and its message can cover the button
+        wait.until(EC.invisibility_of_element_located((By.ID, "MathJax_Message")))
+        element = wait.until(EC.element_to_be_clickable((action['find_by'], action['id'])))
         element.click()
         driver.implicitly_wait(wait_time)
         file_location = Path(f"/root/Downloads/{action['file']}")
