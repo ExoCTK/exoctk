@@ -3,11 +3,13 @@
 from dataclasses import dataclass
 import io
 import logging
+import re
 import time
 from urllib.parse import urljoin
 
 import astropy.units as u
 from astropy.coordinates import SkyCoord
+from astropy.io.votable import parse_single_table
 from astropy.table import MaskedColumn, Table
 import numpy as np
 import requests
@@ -48,6 +50,7 @@ class GaiaTAPEndpoint:
     phase_in_url: bool = False
     start_after_submit: bool = False
     constant_columns: tuple = ()
+    result_format: str = 'csv'
 
     def build_query(self, ra, dec, radius):
         """Build an explicit native-column cone query."""
@@ -113,11 +116,76 @@ GAIA_TAP_ENDPOINTS = (
         # catalog-level reference epoch from its native table.
         constant_columns=(('ref_epoch', 2016.0),),
     ),
+    # Independent full copies of gaia_source, used when the services above
+    # are unavailable
+    GaiaTAPEndpoint(
+        name='IRSA',
+        url='https://irsa.ipac.caltech.edu/TAP',
+        table='gaia_dr3_source',
+        columns=_GAIA_COLUMNS,
+        cone_predicate=(
+            "1=CONTAINS(POINT('ICRS', ra, dec), "
+            "CIRCLE('ICRS', {ra}, {dec}, {radius}))"),
+        # IRSA rounds values to a few decimals in text formats (e.g. parallax
+        # to 1e-4 mas) but keeps full precision in FITS
+        result_format='fits',
+    ),
+    GaiaTAPEndpoint(
+        name='AIP',
+        url='https://gaia.aip.de/tap',
+        table='gaiadr3.gaia_source',
+        columns=_GAIA_COLUMNS,
+        cone_predicate=(
+            "1=CONTAINS(POINT('ICRS', ra, dec), "
+            "CIRCLE('ICRS', {ra}, {dec}, {radius}))"),
+    ),
 )
 
 
 class GaiaTAPError(RuntimeError):
     """A Gaia query failed at one or all configured TAP services."""
+
+
+def _query_statuses(content):
+    """Return the upper-case QUERY_STATUS values reported in a VOTable."""
+
+    statuses = []
+    for tag in re.finditer(
+            rb'<INFO\b[^>]*\bname="QUERY_STATUS"[^>]*>', content, re.I):
+        value = re.search(rb'\bvalue="([^"]*)"', tag.group(0), re.I)
+        if value:
+            statuses.append(value.group(1).decode(errors='replace').upper())
+    return statuses
+
+
+def _native_byte_order(table):
+    """Convert big-endian FITS columns so every endpoint yields native ones."""
+
+    for name in table.colnames:
+        if table[name].dtype.byteorder == '>':
+            table[name] = table[name].astype(
+                table[name].dtype.newbyteorder('='))
+    return table
+
+
+def _as_float_column(column, name):
+    """Return a column as masked float64, whatever its native type.
+
+    Some services declare nullable numeric columns as text and write missing
+    values as "NULL".
+    """
+
+    if column.dtype.kind == 'f':
+        return column
+    mask = np.ma.getmaskarray(column)
+    values = np.zeros(len(column), dtype=np.float64)
+    if column.dtype.kind in 'US':
+        text = np.char.strip(np.ma.getdata(column).astype(str))
+        mask = mask | np.isin(np.char.lower(text), ('', 'null'))
+        values[~mask] = text[~mask].astype(np.float64)
+    else:
+        values[~mask] = np.ma.getdata(column)[~mask]
+    return MaskedColumn(values, mask=mask, name=name)
 
 
 class GaiaFailoverTAP:
@@ -183,8 +251,8 @@ class GaiaFailoverTAP:
     def _submit_async_job(self, endpoint, query):
         submit_url = f'{endpoint.url}/async'
         payload = {
-            'REQUEST': 'doQuery', 'LANG': 'ADQL', 'FORMAT': 'csv',
-            'QUERY': query,
+            'REQUEST': 'doQuery', 'LANG': 'ADQL',
+            'FORMAT': endpoint.result_format, 'QUERY': query,
         }
         if endpoint.phase_in_url:
             submit_url += '?PHASE=RUN'
@@ -240,12 +308,22 @@ class GaiaFailoverTAP:
         response.raise_for_status()
         if not response.content.strip():
             raise GaiaTAPError('completed TAP job returned an empty result')
-        upper = response.content[:2000].upper()
-        if (b'QUERY_STATUS' in upper and b'ERROR' in upper
-                and b'VOTABLE' in upper):
+        content = response.content
+        statuses = _query_statuses(content)
+        if 'ERROR' in statuses:
             raise GaiaTAPError('result resource contains a TAP error document')
+        # A truncated result would silently drop sources from the field
+        if 'OVERFLOW' in statuses:
+            raise GaiaTAPError('result was truncated at the service row limit')
         try:
-            return Table.read(io.BytesIO(response.content), format='ascii.csv')
+            # Some services return a VOTable whatever format was requested
+            if content.lstrip().startswith(b'<'):
+                return parse_single_table(io.BytesIO(content)).to_table(
+                    use_names_over_ids=True)
+            if content.startswith(b'SIMPLE'):
+                return _native_byte_order(
+                    Table.read(io.BytesIO(content), format='fits'))
+            return Table.read(io.BytesIO(content), format='ascii.csv')
         except Exception as exc:
             raise GaiaTAPError(f'malformed TAP result table: {exc}') from exc
 
@@ -283,6 +361,9 @@ class GaiaFailoverTAP:
                     np.zeros(len(result), dtype=dtype), mask=True, name=name))
 
         result = result[list(NORMALIZED_COLUMNS)]
+        for name in NORMALIZED_COLUMNS:
+            if name not in ('source_id', 'designation'):
+                result[name] = _as_float_column(result[name], name)
         try:
             positions = SkyCoord(
                 np.asarray(result['ra'], dtype=float) * u.deg,

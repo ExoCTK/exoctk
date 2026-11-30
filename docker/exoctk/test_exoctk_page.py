@@ -205,11 +205,15 @@ def run_action(driver, action, wait_time=1.0, timeout=10.0):
         resolve = wait.until(EC.element_to_be_clickable((By.ID, "resolve_submit")))
         wait.until(EC.invisibility_of_element_located((By.ID, "MathJax_Message")))
         resolve.click()
+        # The server re-renders the form, which is slow when SIMBAD mirrors fail over
+        WebDriverWait(driver, 60).until(EC.staleness_of(check_element))
         check_element = driver.find_element(By.ID, action["target_check"])
         check_value = check_element.get_attribute('value')
         log(f"Element {action['target_check']} after target resolution: {check_value}")
     elif action['type'] == "download":
-        element = driver.find_element(action['find_by'], action['id'])
+        # MathJax re-typesets the results page and its message can cover the button
+        wait.until(EC.invisibility_of_element_located((By.ID, "MathJax_Message")))
+        element = wait.until(EC.element_to_be_clickable((action['find_by'], action['id'])))
         element.click()
         driver.implicitly_wait(wait_time)
         file_location = Path(f"/root/Downloads/{action['file']}")
@@ -244,6 +248,16 @@ def do_submit(driver, params, calculation_timeout=2700):
             f'result element {locator!r}')
         next_report = PROGRESS_INTERVAL
         while True:
+            # The page redirects to /error/... when the background task fails
+            if '/error/' in driver.current_url:
+                elapsed = time.monotonic() - started
+                body = driver.find_element(By.TAG_NAME, 'body').text
+                log(f'[{test_name}] Error page reached after {elapsed:.1f} '
+                    f'seconds; URL={driver.current_url!r}')
+                raise RuntimeError(
+                    f'{test_name} failed with an error page after '
+                    f'{elapsed:.1f} seconds: {body[:500]!r}')
+
             if 'internal server error' in driver.title.lower():
                 elapsed = time.monotonic() - started
                 log(f'[{test_name}] HTTP 500 detected after {elapsed:.1f} '

@@ -1,5 +1,7 @@
 """Tests for endpoint-aware Gaia TAP querying."""
 
+import io
+
 import numpy as np
 import pytest
 
@@ -183,7 +185,7 @@ def test_all_endpoints_identify_same_moving_target():
     identified = [
         table['source_id'][_target_source_index(table, input_coordinate)]
         for table in normalized]
-    assert identified == [target_id, target_id, target_id]
+    assert identified == [target_id] * len(GAIA_TAP_ENDPOINTS)
 
 
 def test_target_matching_accepts_gaia_epoch_coordinates():
@@ -231,6 +233,8 @@ def test_missing_required_core_column_is_rejected(column):
 @pytest.mark.parametrize('failure_count, expected_endpoint', [
     (1, 'NOIRLab'),
     (2, 'TAPVizieR'),
+    (3, 'IRSA'),
+    (4, 'AIP'),
 ])
 def test_query_region_fails_over_to_next_endpoint(
         monkeypatch, failure_count, expected_endpoint):
@@ -333,6 +337,116 @@ def test_missing_result_resource_is_rejected():
         session=_Session((_Response(status=404),)))
 
     with pytest.raises(GaiaTAPError, match='no result resource'):
+        adapter._fetch_result('https://example.test/job/1')
+
+
+def _votable(rows, status=None):
+    """Return a minimal VOTable body, optionally with a QUERY_STATUS INFO."""
+
+    info = (f'<INFO name="QUERY_STATUS" value="{status}"/>'
+            if status else '')
+    body = ''.join(f'<TR><TD>{a}</TD><TD>{b}</TD></TR>' for a, b in rows)
+    return (
+        '<?xml version="1.0"?><VOTABLE version="1.4" '
+        'xmlns="http://www.ivoa.net/xml/VOTable/v1.3"><RESOURCE '
+        'type="results">' + info + '<TABLE>'
+        '<FIELD name="source_id" datatype="long"/>'
+        '<FIELD name="phot_g_mean_flux" datatype="double"/>'
+        '<DATA><TABLEDATA>' + body + '</TABLEDATA></DATA></TABLE>'
+        '</RESOURCE></VOTABLE>').encode()
+
+
+def test_votable_result_is_parsed():
+    """Services that ignore FORMAT=csv and return a VOTable still work."""
+
+    adapter = GaiaFailoverTAP(session=_Session((
+        _Response(content=_votable([(1, 2.5), (2, 3.5)], status='OK')),)))
+
+    table = adapter._fetch_result('https://example.test/job/1')
+
+    assert list(table['source_id']) == [1, 2]
+    assert list(table['phot_g_mean_flux']) == [2.5, 3.5]
+
+
+def test_csv_result_is_still_parsed():
+    adapter = GaiaFailoverTAP(session=_Session((
+        _Response(text='source_id,phot_g_mean_flux\n1,2.5\n'),)))
+
+    assert list(adapter._fetch_result('https://example.test/job/1')[
+        'source_id']) == [1]
+
+
+def test_fits_result_is_parsed():
+    """IRSA returns full-precision values only in FITS."""
+
+    buffer = io.BytesIO()
+    Table({'source_id': [1, 2], 'phot_g_mean_flux': [2.5, 3.5]}).write(
+        buffer, format='fits')
+    adapter = GaiaFailoverTAP(session=_Session((
+        _Response(content=buffer.getvalue()),)))
+
+    table = adapter._fetch_result('https://example.test/job/1')
+
+    assert list(table['source_id']) == [1, 2]
+    assert list(table['phot_g_mean_flux']) == [2.5, 3.5]
+    # FITS columns are big-endian
+    assert all(table[name].dtype.isnative for name in table.colnames)
+
+
+def test_votable_columns_use_names_rather_than_ids():
+    """A VOTable whose field IDs differ from names keeps the requested names."""
+
+    body = _votable([(1, 2.5)]).replace(
+        b'<FIELD name="source_id"', b'<FIELD ID="datalinkID" name="source_id"')
+    adapter = GaiaFailoverTAP(session=_Session((_Response(content=body),)))
+
+    assert 'source_id' in adapter._fetch_result(
+        'https://example.test/job/1').colnames
+
+
+@pytest.mark.parametrize('endpoint, expected', [
+    (GAIA_TAP_ENDPOINTS[0], 'csv'),
+    (next(e for e in GAIA_TAP_ENDPOINTS if e.name == 'IRSA'), 'fits'),
+])
+def test_each_endpoint_requests_its_result_format(endpoint, expected):
+    """The submitted job asks for the endpoint's own result format."""
+
+    session = _Session((_Response(
+        status=303, headers={'Location': '/tap/async/1'},
+        url=f'{endpoint.url}/async'), _Response()))
+    GaiaFailoverTAP(session=session)._submit_async_job(endpoint, 'SELECT 1')
+
+    assert session.calls[0][2]['data']['FORMAT'] == expected
+
+
+def test_text_columns_with_null_values_become_masked_floats():
+    """AIP declares nullable numeric columns as text and writes "NULL"."""
+
+    endpoint = next(e for e in GAIA_TAP_ENDPOINTS if e.name == 'AIP')
+    native = _native_table(endpoint)
+    native['pmra'] = ['1.5', 'NULL', '-2.25']
+    native['ref_epoch'] = np.full(3, 2016)
+
+    result = GaiaFailoverTAP._normalize(native, endpoint, CENTER)
+    row = np.flatnonzero(result['source_id'] == 10)[0]
+
+    assert result['pmra'].dtype == np.float64
+    assert np.ma.is_masked(result['pmra'][row])
+    assert sorted(np.ma.compressed(result['pmra'])) == [-2.25, 1.5]
+    assert result['ref_epoch'].dtype == np.float64
+
+
+@pytest.mark.parametrize('status, message', [
+    ('OVERFLOW', 'truncated'),
+    ('ERROR', 'error document'),
+])
+def test_unusable_votable_status_is_rejected(status, message):
+    """Truncated or failed results must fail over instead of dropping sources."""
+
+    adapter = GaiaFailoverTAP(session=_Session((
+        _Response(content=_votable([(1, 2.5)], status=status)),)))
+
+    with pytest.raises(GaiaTAPError, match=message):
         adapter._fetch_result('https://example.test/job/1')
 
 
