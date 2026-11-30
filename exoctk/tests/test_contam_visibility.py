@@ -465,6 +465,7 @@ def _simbad_post(monkeypatch, behaviors):
     """
 
     urls = []
+    monkeypatch.setattr(resolve, '_last_responding_url', None)
 
     def post(url, **kwargs):
         urls.append(url)
@@ -489,6 +490,22 @@ def test_resolve_target_fails_over_between_simbad_mirrors(monkeypatch):
     assert resolve.resolve_target('Wasp-18 b') == (24.35, -45.68)
     assert [url.split('/sim-tap')[0] for url in urls] == [
         url.split('/sim-tap')[0] for _, url in resolve.SIMBAD_TAP_URLS]
+
+
+def test_resolve_target_tries_last_responding_service_first(monkeypatch):
+    """After a failover, later lookups skip the service that did not respond"""
+
+    urls = _simbad_post(monkeypatch, [
+        requests.exceptions.ReadTimeout('timed out'),
+        'ra,dec\n24.35,-45.68\n',
+        'ra,dec\n24.35,-45.68\n'])
+
+    resolve.resolve_target('Wasp-18 b')
+    resolve.resolve_target('Wasp-18 b')
+
+    assert len(urls) == 3
+    assert urls[1] == urls[2]
+    assert 'harvard' not in urls[2]
 
 
 def test_resolve_target_unknown_target_does_not_fail_over(monkeypatch):

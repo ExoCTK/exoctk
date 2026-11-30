@@ -205,6 +205,8 @@ def run_action(driver, action, wait_time=1.0, timeout=10.0):
         resolve = wait.until(EC.element_to_be_clickable((By.ID, "resolve_submit")))
         wait.until(EC.invisibility_of_element_located((By.ID, "MathJax_Message")))
         resolve.click()
+        # The server re-renders the form, which is slow when SIMBAD mirrors fail over
+        WebDriverWait(driver, 60).until(EC.staleness_of(check_element))
         check_element = driver.find_element(By.ID, action["target_check"])
         check_value = check_element.get_attribute('value')
         log(f"Element {action['target_check']} after target resolution: {check_value}")

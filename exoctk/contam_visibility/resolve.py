@@ -15,6 +15,9 @@ SIMBAD_TAP_URLS = (
     ("CDS", "https://simbad.cds.unistra.fr/simbad/sim-tap"),
 )
 
+# The service that most recently answered a query, per process
+_last_responding_url = None
+
 
 class SimbadTAPError(RuntimeError):
     """The target could not be queried at any of the SIMBAD TAP services."""
@@ -92,11 +95,17 @@ def resolve_target(target_name, servers=None, timeout=10):
         If none of the SIMBAD services could be queried.
     """
 
+    global _last_responding_url
+
     if servers is None:
         servers = SIMBAD_TAP_URLS
     elif isinstance(servers, str):
         servers = (servers,)
     servers = [(url, url) if isinstance(url, str) else url for url in servers]
+
+    # Try the service that last answered first so that an unresponsive service
+    # only costs one timeout instead of one for every lookup
+    servers.sort(key=lambda server: server[1] != _last_responding_url)
 
     errors = []
     last_error = None
@@ -110,6 +119,8 @@ def resolve_target(target_name, servers=None, timeout=10):
             errors.append(f"{name}: {reason}")
             logging.warning("[SIMBAD TAP] %s failed: %s", name, reason)
             continue
+
+        _last_responding_url = url
 
         # A service that answered but does not know the target is final
         if coordinate is None:
