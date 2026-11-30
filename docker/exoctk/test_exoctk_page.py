@@ -248,6 +248,16 @@ def do_submit(driver, params, calculation_timeout=2700):
             f'result element {locator!r}')
         next_report = PROGRESS_INTERVAL
         while True:
+            # The page redirects to /error/... when the background task fails
+            if '/error/' in driver.current_url:
+                elapsed = time.monotonic() - started
+                body = driver.find_element(By.TAG_NAME, 'body').text
+                log(f'[{test_name}] Error page reached after {elapsed:.1f} '
+                    f'seconds; URL={driver.current_url!r}')
+                raise RuntimeError(
+                    f'{test_name} failed with an error page after '
+                    f'{elapsed:.1f} seconds: {body[:500]!r}')
+
             if 'internal server error' in driver.title.lower():
                 elapsed = time.monotonic() - started
                 log(f'[{test_name}] HTTP 500 detected after {elapsed:.1f} '

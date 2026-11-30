@@ -1391,11 +1391,11 @@ def save_visib_result():
     return resp
 
 
-@app_exoctk.route('/error/<error_type>/<error_message>')
+@app_exoctk.route('/error/<error_type>/<path:error_message>')
 def error_page(error_type, error_message):
     decoded_type = urllib.parse.unquote(error_type)
     decoded_msg = urllib.parse.unquote(error_message)
-    return render_template(error, error_type=decoded_type, error_message=decoded_msg)
+    return render_template('error.html', error_type=decoded_type, error_message=decoded_msg)
 
 
 if __name__ == '__main__':
