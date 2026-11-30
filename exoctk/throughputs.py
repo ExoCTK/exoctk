@@ -15,8 +15,6 @@ from svo_filters.svo import Filter
 from .pkgdata import resource_filename
 
 try:
-    from pandeia.engine.calc_utils import build_default_calc
-    from pandeia.engine.custom_exceptions import EngineInputError
     from pandeia.engine.instrument_factory import InstrumentFactory
 except ImportError:
     print("pandeia not installed. Functionality limited.")
@@ -79,6 +77,9 @@ def get_pce(instrument='niriss', mode='soss', filter='clear', disperser='gr700xd
     wave, pce
         The wavelength and throughput
     """
+    # Imported here because pandeia.engine.calc_utils loads reference data at import time
+    from pandeia.engine.calc_utils import build_default_calc
+
     # Start from the pandeia default configuration so mode-specific settings
     # (e.g. a valid detector configuration) are populated
     conf = build_default_calc('jwst', instrument, mode)['configuration']
@@ -169,6 +170,8 @@ def generate_JWST_throughputs(path=None, data_dir=None):
         raise IOError("No path to pandeia_refdata directory provided!")
 
     else:
+
+        from pandeia.engine.custom_exceptions import EngineInputError
 
         # Iterate over science instruments (NIRSpec separated out below)
         for inst in ['niriss', 'nircam', 'miri']:
