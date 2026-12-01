@@ -69,7 +69,7 @@ docs = [
 ]
 server = [
   "celery[redis]>=5,<6",
-  "gunicorn>=20.1.0,<27",
+  "gunicorn>=20.1.0,<28",
 ]
 container-test = [
   "selenium>=4,<5",
