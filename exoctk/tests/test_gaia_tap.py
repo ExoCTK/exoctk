@@ -15,6 +15,7 @@ from exoctk.contam_visibility.gaia_tap import (
     NORMALIZED_COLUMNS,
     GaiaFailoverTAP,
     GaiaTAPError,
+    _query_statuses,
 )
 from exoctk.contam_visibility.field_simulator import (
     _target_source_index,
@@ -354,6 +355,20 @@ def _votable(rows, status=None):
         '<FIELD name="phot_g_mean_flux" datatype="double"/>'
         '<DATA><TABLEDATA>' + body + '</TABLEDATA></DATA></TABLE>'
         '</RESOURCE></VOTABLE>').encode()
+
+
+@pytest.mark.parametrize('content, expected', [
+    (b'<INFO name="QUERY_STATUS" value="OK"/>', ['OK']),
+    (b'<INFO value="overflow" name="QUERY_STATUS">', ['OVERFLOW']),
+    (b'<info\n  name="QUERY_STATUS"\n  value="ERROR"\n/>', ['ERROR']),
+    # The value of an unrelated INFO tag must not be mistaken for the status
+    (b'<INFO name="Other" value="x"/><INFO name="QUERY_STATUS" value="OK"/>',
+     ['OK']),
+    (b'<INFO name="Other" value="x"/>', []),
+    (b'<INFO name="QUERY_STATUS"/>', []),
+])
+def test_query_statuses(content, expected):
+    assert _query_statuses(content) == expected
 
 
 def test_votable_result_is_parsed():

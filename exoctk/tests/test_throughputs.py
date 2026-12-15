@@ -49,6 +49,10 @@ def test_get_pce():
 def test_jwst_throughput_files():
     """Tests that the packaged JWST throughputs are valid and that imaging
     filters transmit at their nominal wavelength (e.g. 15 um for F1500W)"""
+    # Matches imaging profile names such as "MIRI.F1500W.CLEARP.IMAGER" and
+    # captures the filter's wavelength in units of 0.01 um (e.g. "1500").
+    # "F" + 3-4 digits, then a W/M/N filter-width letter, then any suffix
+    # (e.g. the "2" in F150W2), then the ".CLEARP." pupil.
     imaging = re.compile(r'^(MIRI|NIRCam|NIRISS)\.F(\d{3,4})[WMN]\w*\.CLEARP\.')
     bad = []
     for name in throughputs.JWST_THROUGHPUTS:

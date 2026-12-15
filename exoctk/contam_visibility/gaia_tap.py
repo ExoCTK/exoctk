@@ -146,13 +146,31 @@ class GaiaTAPError(RuntimeError):
     """A Gaia query failed at one or all configured TAP services."""
 
 
+# A VOTable reports query outcomes (e.g. OK, ERROR, OVERFLOW) in a header tag
+# such as <INFO name="QUERY_STATUS" value="OVERFLOW"/>. Services differ in
+# attribute order and line wrapping, so we find each <INFO ...> tag and then
+# look for the name and value attributes inside it. The status is read from
+# the raw bytes because it must be checked before the (possibly large) table is
+# parsed, and error documents may not be valid VOTables at all.
+#
+# Matches one whole <INFO ...> tag, e.g. '<INFO name="QUERY_STATUS" value="OK"/>'.
+# The lazy ".*?" stops at the first ">", so a match never spans two tags;
+# DOTALL lets a tag wrap across lines.
+_INFO_TAG = re.compile(rb'<INFO\b.*?>', re.IGNORECASE | re.DOTALL)
+# Matches the name attribute that marks an INFO tag as the query status.
+_STATUS_NAME = re.compile(rb'\bname="QUERY_STATUS"', re.IGNORECASE)
+# Captures the text of a value attribute, e.g. 'OK' from 'value="OK"'.
+_ATTRIBUTE_VALUE = re.compile(rb'\bvalue="(.*?)"', re.IGNORECASE | re.DOTALL)
+
+
 def _query_statuses(content):
     """Return the upper-case QUERY_STATUS values reported in a VOTable."""
 
     statuses = []
-    for tag in re.finditer(
-            rb'<INFO\b[^>]*\bname="QUERY_STATUS"[^>]*>', content, re.I):
-        value = re.search(rb'\bvalue="([^"]*)"', tag.group(0), re.I)
+    for tag in _INFO_TAG.finditer(content):
+        if not _STATUS_NAME.search(tag.group(0)):
+            continue
+        value = _ATTRIBUTE_VALUE.search(tag.group(0))
         if value:
             statuses.append(value.group(1).decode(errors='replace').upper())
     return statuses
