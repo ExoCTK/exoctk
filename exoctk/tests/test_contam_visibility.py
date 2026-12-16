@@ -457,6 +457,78 @@ def test_resolve_target():
     assert isinstance(dec, float)
 
 
+def _simbad_post(monkeypatch, behaviors):
+    """Mock ``requests.post`` with one behavior per SIMBAD TAP service.
+
+    Each behavior is an exception to raise or the response text to return.
+    Returns the list of URLs that were queried.
+    """
+
+    urls = []
+    monkeypatch.setattr(resolve, '_last_responding_url', None)
+
+    def post(url, **kwargs):
+        urls.append(url)
+        behavior = behaviors[len(urls) - 1]
+        if isinstance(behavior, Exception):
+            raise behavior
+        return SimpleNamespace(
+            text=behavior, raise_for_status=lambda: None)
+
+    monkeypatch.setattr(resolve.requests, 'post', post)
+    return urls
+
+
+def test_resolve_target_fails_over_between_simbad_mirrors(monkeypatch):
+    """Timeouts and unhealthy responses move on to the next SIMBAD service"""
+
+    urls = _simbad_post(monkeypatch, [
+        requests.exceptions.ConnectTimeout('timed out'),
+        '<html>Service unavailable</html>',
+        'ra,dec\n24.35,-45.68\n'])
+
+    assert resolve.resolve_target('Wasp-18 b') == (24.35, -45.68)
+    assert [url.split('/sim-tap')[0] for url in urls] == [
+        url.split('/sim-tap')[0] for _, url in resolve.SIMBAD_TAP_URLS]
+
+
+def test_resolve_target_tries_last_responding_service_first(monkeypatch):
+    """After a failover, later lookups skip the service that did not respond"""
+
+    urls = _simbad_post(monkeypatch, [
+        requests.exceptions.ReadTimeout('timed out'),
+        'ra,dec\n24.35,-45.68\n',
+        'ra,dec\n24.35,-45.68\n'])
+
+    resolve.resolve_target('Wasp-18 b')
+    resolve.resolve_target('Wasp-18 b')
+
+    assert len(urls) == 3
+    assert urls[1] == urls[2]
+    assert 'harvard' not in urls[2]
+
+
+def test_resolve_target_unknown_target_does_not_fail_over(monkeypatch):
+    """A service that answers but does not know the target is final"""
+
+    urls = _simbad_post(monkeypatch, ['ra,dec\n', 'ra,dec\n24.35,-45.68\n'])
+
+    with pytest.raises(ValueError, match='could not resolve'):
+        resolve.resolve_target('not a star')
+    assert len(urls) == 1
+
+
+def test_resolve_target_all_simbad_services_fail(monkeypatch):
+    """The error names every service that failed"""
+
+    _simbad_post(monkeypatch, [
+        requests.exceptions.ConnectTimeout('timed out')] * 3)
+
+    with pytest.raises(resolve.SimbadTAPError) as error:
+        resolve.resolve_target('Wasp-18 b')
+    assert all(name in str(error.value) for name, _ in resolve.SIMBAD_TAP_URLS)
+
+
 @pytest.mark.parametrize(('probabilities', 'expected'), [
     ((0.9, 0.05, 0.05), 'STAR'),
     ((0.05, 0.9, 0.05), 'GALAXY'),

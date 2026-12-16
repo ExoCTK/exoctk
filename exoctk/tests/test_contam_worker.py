@@ -160,3 +160,20 @@ def test_results_page_renders_normalization_table_and_warning():
     assert "123.456" in rendered
     assert "default temperature of 4000 K" in rendered
     assert "not a measured or inferred effective temperature" in rendered
+
+
+def test_task_failure_redirect_renders_error_page():
+    """The URL the status poller redirects to after a failure renders."""
+    from urllib.parse import quote
+
+    message = ("The task failed during the operation 'STARTED'. "
+               "The task was terminated between status checks.")
+    url = ("/error/" + quote("Contamination and Visibility Error 500", safe="")
+           + "/" + quote(message, safe=""))
+
+    response = app_exoctk.app_exoctk.test_client().get(url)
+
+    assert response.status_code == 200
+    page = response.get_data(as_text=True)
+    assert "Contamination and Visibility Error 500" in page
+    assert "terminated between status checks" in page

@@ -378,6 +378,10 @@ GAIA_TAP = GaiaFailoverTAP()
 GAIA_CACHE = None
 if "GAIA_CACHE" in os.environ:
     GAIA_CACHE = GaiaCache(os.environ["GAIA_CACHE"])
+# The SDSS crossmatch is optional (sources fall back to parallax-based
+# classification) and only CDS hosts it, so don't wait out astroquery's
+# default timeout when the service is down
+XMatch.TIMEOUT = 15
 
 
 @lru_cache(maxsize=1)

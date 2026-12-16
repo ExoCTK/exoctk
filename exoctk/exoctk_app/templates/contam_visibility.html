@@ -14,7 +14,7 @@
                         error_msg += document.getElementById("task-status").innerHTML;
                         error_msg += "'. The task was terminated between status checks.";
                         var error_uri = encodeURIComponent(error_msg);
-                        var error_type = "Contamination/Visibility Error 500";
+                        var error_type = "Contamination and Visibility Error 500";
                         var error_type_uri = encodeURIComponent(error_type);
                         var location = "/error/" + error_type_uri + "/" + error_uri;
                         window.location.href = location; 
@@ -26,7 +26,7 @@
                         error_msg += document.getElementById("task-status").innerHTML;
                         error_msg += "'.";
                         var error_uri = encodeURIComponent(error_msg);
-                        var error_type = "Contamination/Visibility Unknown Error";
+                        var error_type = "Contamination and Visibility Unknown Error";
                         var error_type_uri = encodeURIComponent(error_type);
                         var location = "/error/" + error_type_uri + "/" + error_uri;
                         window.location.href = location; 
