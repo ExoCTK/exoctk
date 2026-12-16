@@ -373,6 +373,11 @@ TEMPERATURE_SOURCE_LABELS = {
 # Gaia TAP instance
 GAIA_TAP = GaiaFailoverTAP()
 
+# The SDSS crossmatch is optional (sources fall back to parallax-based
+# classification) and only CDS hosts it, so don't wait out astroquery's
+# default timeout when the service is down
+XMatch.TIMEOUT = 15
+
 
 @lru_cache(maxsize=1)
 def _get_aces_grid():
