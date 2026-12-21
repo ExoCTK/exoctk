@@ -20,8 +20,9 @@ class BaseForm(FlaskForm):
     targname = StringField('targname', default='')
     target_url = StringField('target_url', default='')
 
-    # Submit button
-    resolve_submit = SubmitField('Resolve Target')
+    # Submit button. Resolving fills in the fields, so it must not be blocked
+    # by the browser's validation of required fields that are still empty
+    resolve_submit = SubmitField('Resolve Target', render_kw={'formnovalidate': True})
 
 
 class MultiCheckboxField(SelectMultipleField):

@@ -457,6 +457,78 @@ def test_resolve_target():
     assert isinstance(dec, float)
 
 
+def _simbad_post(monkeypatch, behaviors):
+    """Mock ``requests.post`` with one behavior per SIMBAD TAP service.
+
+    Each behavior is an exception to raise or the response text to return.
+    Returns the list of URLs that were queried.
+    """
+
+    urls = []
+    monkeypatch.setattr(resolve, '_last_responding_url', None)
+
+    def post(url, **kwargs):
+        urls.append(url)
+        behavior = behaviors[len(urls) - 1]
+        if isinstance(behavior, Exception):
+            raise behavior
+        return SimpleNamespace(
+            text=behavior, raise_for_status=lambda: None)
+
+    monkeypatch.setattr(resolve.requests, 'post', post)
+    return urls
+
+
+def test_resolve_target_fails_over_between_simbad_mirrors(monkeypatch):
+    """Timeouts and unhealthy responses move on to the next SIMBAD service"""
+
+    urls = _simbad_post(monkeypatch, [
+        requests.exceptions.ConnectTimeout('timed out'),
+        '<html>Service unavailable</html>',
+        'ra,dec\n24.35,-45.68\n'])
+
+    assert resolve.resolve_target('Wasp-18 b') == (24.35, -45.68)
+    assert [url.split('/sim-tap')[0] for url in urls] == [
+        url.split('/sim-tap')[0] for _, url in resolve.SIMBAD_TAP_URLS]
+
+
+def test_resolve_target_tries_last_responding_service_first(monkeypatch):
+    """After a failover, later lookups skip the service that did not respond"""
+
+    urls = _simbad_post(monkeypatch, [
+        requests.exceptions.ReadTimeout('timed out'),
+        'ra,dec\n24.35,-45.68\n',
+        'ra,dec\n24.35,-45.68\n'])
+
+    resolve.resolve_target('Wasp-18 b')
+    resolve.resolve_target('Wasp-18 b')
+
+    assert len(urls) == 3
+    assert urls[1] == urls[2]
+    assert 'harvard' not in urls[2]
+
+
+def test_resolve_target_unknown_target_does_not_fail_over(monkeypatch):
+    """A service that answers but does not know the target is final"""
+
+    urls = _simbad_post(monkeypatch, ['ra,dec\n', 'ra,dec\n24.35,-45.68\n'])
+
+    with pytest.raises(ValueError, match='could not resolve'):
+        resolve.resolve_target('not a star')
+    assert len(urls) == 1
+
+
+def test_resolve_target_all_simbad_services_fail(monkeypatch):
+    """The error names every service that failed"""
+
+    _simbad_post(monkeypatch, [
+        requests.exceptions.ConnectTimeout('timed out')] * 3)
+
+    with pytest.raises(resolve.SimbadTAPError) as error:
+        resolve.resolve_target('Wasp-18 b')
+    assert all(name in str(error.value) for name, _ in resolve.SIMBAD_TAP_URLS)
+
+
 @pytest.mark.parametrize(('probabilities', 'expected'), [
     ((0.9, 0.05, 0.05), 'STAR'),
     ((0.05, 0.9, 0.05), 'GALAXY'),
@@ -1094,9 +1166,9 @@ def test_calc_v3pa_dhs_include_target_false_omits_target_frames(monkeypatch):
         field_simulator, '_get_trace_template_cached',
         lambda aperture: (waves, template))
     monkeypatch.setattr(
-        field_simulator, '_iter_scaled_dhs_traces',
+        field_simulator, '_iter_cropped_dhs_traces',
         lambda aperture, teff, stype: iter([
-            (np.ones((4, 5)), np.ones(5)) for _ in range(n_traces)]))
+            (np.ones((4, 5)), np.ones(5), 0, 0) for _ in range(n_traces)]))
     monkeypatch.setattr(
         field_simulator, 'get_order0',
         lambda aperture, teff, stype='STAR': np.zeros((3, 3)))
@@ -1161,6 +1233,44 @@ def test_dhs_cache_retains_only_compact_spectral_scales(monkeypatch):
     assert len(scales) == traces.shape[0]
     assert all(scale.shape == (traces.shape[-1],) for scale in scales)
     assert sum(scale.nbytes for scale in scales) < traces.nbytes
+
+
+def test_cropped_dhs_traces_render_like_full_templates(monkeypatch):
+    """Rendering cropped DHS templates matches rendering the full templates."""
+
+    rng = np.random.default_rng(2206)
+    traces = np.zeros((3, 20, 30))
+    traces[0, 2:6, 3:28] = rng.random((4, 25))
+    traces[1, 10:13, 0:30] = rng.random((3, 30))
+    traces[2, 17:20, 5:9] = rng.random((3, 4))
+    waves = np.tile(np.linspace(1., 2., 30), (3, 1))
+    scales = tuple(rng.random(30) for _ in range(3))
+    monkeypatch.setattr(
+        field_simulator, '_get_trace_template_cached',
+        lambda aperture: (waves, traces))
+    monkeypatch.setattr(
+        field_simulator, '_get_dhs_spectral_scales_cached',
+        lambda aperture, teff: scales)
+    field_simulator._get_dhs_trace_crops_cached.cache_clear()
+    try:
+        crops = field_simulator._get_dhs_trace_crops_cached('SYNTHETIC_DHS')
+        cropped = list(field_simulator._iter_cropped_dhs_traces(
+            'SYNTHETIC_DHS', 5000., 'STAR'))
+    finally:
+        field_simulator._get_dhs_trace_crops_cached.cache_clear()
+
+    assert [crop.shape for crop, _, _ in crops] == [(4, 25), (3, 30), (3, 4)]
+    for x, y in [(0, 0), (4, -3), (-7, 5), (-25, -15), (29, 19), (40, 0)]:
+        full = np.zeros((20, 30))
+        fast = np.zeros((20, 30))
+        for trace, scale in zip(traces, scales):
+            field_simulator.add_scaled_array_inplace(
+                full, trace, x, y, fluxscale=1.7, spectral_scale=scale)
+        for crop, scale, row0, col0 in cropped:
+            field_simulator.add_scaled_array_inplace(
+                fast, crop, x + col0, y + row0, fluxscale=1.7,
+                spectral_scale=scale)
+        np.testing.assert_array_equal(fast, full)
 
 
 def test_package_import_does_not_require_exoctk_data():
